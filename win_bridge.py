@@ -206,3 +206,15 @@ class WindowsBridge:
                 if self.minimize_window(w.hwnd): count+=1
         return count
 
+
+    def launch_app(self, app_query: str) -> Tuple[bool, str]:
+        key = app_query.strip().lower()
+        if not key: return False, "open what?"
+
+        target = APP_LAUNCH_ALIASES.gey(key, key)
+        try:
+            os.startfile(target)
+            return True, f"opening {key}!!!"
+        except Exception:
+            return False, f"cant find {key} :( "
+
