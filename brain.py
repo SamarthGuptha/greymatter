@@ -302,7 +302,7 @@ class catbrain:
         ):
             self.facing_right = cx>= cat_cx
             self.mischief = max(0.0, self.mischief-15.0)
-            self._post_paw_innocence = random.random()<0.55
+            self.post_paw_innocence = random.random()<0.55
             self._enter_state("paw", 0.55)
 
 
@@ -396,3 +396,129 @@ class catbrain:
             self.facing_right = True
             task.phase = "paw"
             self._enter_state("task_paw",0.5, anim="paw")
+            return
+        self.facing_right = dx>0
+        step = PHYSICS["zoom_speed"]*0.85*dt
+        self.x += step if dx>0 else -step
+    def _tick_task_paw(self, dt:float, dpr: float) -> None:
+        self.state_timer-=dt
+        if self.state_timer>0.0: return
+
+        task = self.active_task
+        self.active_task = None
+        if not task:
+            self._enter_state("clean_1", 2.0)
+            return
+
+        if task.kind == "minimize" and task.target_hwnd:
+            ye = self.bridge.minimize_window(task.target_hwnd)
+            if ye:
+                self.on_emote("sparkle")
+                if not task.auto_triggered:
+                    self.on_speech(f"booped {task.target_title}!", None, None)
+            self._enter_state("clean_2", 2.2)
+        elif task.kind == "close" and task.target_hwnd:
+            ye = self.bridge.close_window(task.target_hwnd)
+            if ye:
+                self.on_emote("sparkle")
+                self.on_speech(f"shooed {task.target_title}!", None, None)
+            self._enter_state("clean_1",2.4)
+
+
+        elif task.kind == "ask_close" and task.target_hwnd:
+            hwnd = task.target_hwnd
+            label = task.target_title
+
+            def confirm_close() -> None:
+                live = self.bridge.get_window_info(hwnd, dpr=dpr)
+                if live: self.queue_window_action("close", live, auto_triggered=False)
+
+            def reject_close() -> None:
+                self.on_emote("shock")
+                self._enter_state("scared", 0.6)
+                self._post_paw_innocence = True
+
+            self.on_speech(f"close {label}?", confirm_close, reject_close)
+            self._enter_state("idle_alert", 6.0)
+
+
+    def _tick_walking(self, dt: float) -> None:
+        speed = PHYSICS["zoom_speed"] if self.state == "move_zoom" else PHYSICS["walk_speed"]
+        direction = 1.0 if self.facing_right else -1.0
+        self.x += direction*speed*dt
+        self.state_timer -=dt
+        if self.perched_window is not None:
+            minx = float(self.perched_window.left+4)
+            maxx = float(self.perched_window.right - self.width-4)
+        else:
+            minx = float(self.work_left+4)
+            maxx = float(self.work_right - self.width-4)
+
+
+        hit_edge = False
+        if self.x<=minx:
+            self.x=minx
+            hit_edge = True
+        elif self.x>=maxx:
+            self.x=maxx
+            hit_edge = True
+
+
+        if hit_edge:
+            if self.zoomies_left>0:
+                self.facing_right = not self.facing_right
+                self.zoomies_left -= 1
+                if self.zoomies_left == 0: self._enter_state("clean_1",2.2)
+                return
+
+            if self.perched_window is not None and random.random()<0.45:
+                self._enter_state("idle_alert",1.2)
+                if random.random()<0.5:
+                    dest_x = max(float(self.work_left+24), min(self.x+(90 if self.facing_right else -90), float(self.work_right-self.width-24)))
+                    self._start_jump_to(dest_x,self.floor_Y(), after_state = "idle_calm", target_hwnd=None)
+                    return
+
+
+            self.facing_right = not self.facing_right
+            self._enter_state("idle_calm", random.uniform(1.0,2.2))
+            return
+
+        if self.state_timer <=0.0:
+            if self.zoomies_left>0:
+                self.zoomies_left -=1
+                self._start_zoom_leg()
+            elif self.post_paw_innocence:
+                self.post_paw_innocence = False
+                self._enter_state(random.choice(["clean_1","clean_2"]), random.uniform(2.5, 4.0))
+            else: self._pick_autonomous_state()
+
+    def _tick_stationary(self, dt:float, idle_sec: float, cursorx:float, cursory:float, dpr: float) -> None:
+        self.state_timer-=dt
+        if self.state == "sleep" and random.random()<dt*0.25: self.on_emote("zzz")
+        if self.state_timer>0.0: return
+
+        if self.state == "scared":
+            self._enter_state("move_zoom", random.uniform(0.65, 1.1))
+            return
+
+        if self.state == "paw" and self.post_paw_innocence:
+            self.facing_right = not self.facing_right
+            self._enter_state("move_zoom",0.55)
+            return
+
+        if idle_sec>AUTONOMY["afk_sleep_seconds"] and self.state!="sleep":
+            self._enter_state("sleep", random.uniform(10.0, 20.0))
+            self.on_emote("zzz")
+            return
+
+        self._pick_autonomous_state()
+
+
+    def _start_zoom_leg(self) -> None:
+        self.facing_right = random.choice([True, False])
+        if random.random() < 0.35 and self.perched_window is None:
+            hop_x = max(float(self.work_left+20), min(self.x+(160 if self.facing_right else -160), float(self.work_right - self.width - 20)))
+            self._start_jump_to(hop_x, self.floor_Y(), after_state="move_zoom", target_hwnd=None)
+        else:
+            self._enter_state("move_zoom", random.uniform(0.9, 1.7))
+
