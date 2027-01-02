@@ -236,7 +236,7 @@ class catbrain:
         elif self.state == "task_walk": self._tick_task_walk(dt, dpr)
         elif self.state == "task_paw": self._tick_task_paw(dt, dpr)
         elif self.state in ("move_walk", "move_zoom"): self._tick_walking(dt)
-        else: self._tick_stationary(dt, idle_sec, cursor_x, cursor_y, dpr)
+        else: self._tick_stationary(dt, idle_sec)
 
         self.autonomy_check_timer-=dt
         if self.autonomy_check_timer <=0.0:
@@ -270,7 +270,7 @@ class catbrain:
 
     def _process_cursor(self, dt:float, cx:float, cy:float) -> None:
         now = time.monotonic()
-        if self._last_cursor is None:
+        if self.last_cursor is None:
             self._last_cursor = (cx,cy,now)
             return
 
@@ -296,7 +296,7 @@ class catbrain:
 
 
         if (
-            self.state in ("idle_calm") and dist<PHYSICS["cursor_play_radius"]
+            self.state in "idle_calm" and dist<PHYSICS["cursor_play_radius"]
             and speed <350.0 and self.energy>30.0
             and random.random()<dt*(0.35+self.mischief/180.0)
         ):
@@ -486,13 +486,13 @@ class catbrain:
         if self.state_timer <=0.0:
             if self.zoomies_left>0:
                 self.zoomies_left -=1
-                self._start_zoom_leg()
+                self.start_zoom_leg()
             elif self.post_paw_innocence:
                 self.post_paw_innocence = False
                 self._enter_state(random.choice(["clean_1","clean_2"]), random.uniform(2.5, 4.0))
             else: self._pick_autonomous_state()
 
-    def _tick_stationary(self, dt:float, idle_sec: float, cursorx:float, cursory:float, dpr: float) -> None:
+    def _tick_stationary(self, dt:float, idle_sec: float) -> None:
         self.state_timer-=dt
         if self.state == "sleep" and random.random()<dt*0.25: self.on_emote("zzz")
         if self.state_timer>0.0: return
@@ -514,11 +514,80 @@ class catbrain:
         self._pick_autonomous_state()
 
 
-    def _start_zoom_leg(self) -> None:
+    def start_zoom_leg(self) -> None:
         self.facing_right = random.choice([True, False])
         if random.random() < 0.35 and self.perched_window is None:
             hop_x = max(float(self.work_left+20), min(self.x+(160 if self.facing_right else -160), float(self.work_right - self.width - 20)))
             self._start_jump_to(hop_x, self.floor_Y(), after_state="move_zoom", target_hwnd=None)
         else:
             self._enter_state("move_zoom", random.uniform(0.9, 1.7))
+
+
+    def _pick_autonomous_state(self) -> None:
+        if self.energy<24.0:
+            self._enter_state("sleep", random.uniform(8.0, 16.0))
+            self.on_emote("zzz")
+            return
+
+        if self.boredom>72.0 and self.energy>55.0 and random.random()<0.45:
+            self.trigger_zoomies()
+            return
+
+        if self.mischief>58.0 and self.window_cache and random.random()<0.38:
+            candidates = [w for w in self.window_cache if w.hwnd != self.perched_hwnd and w.top>70]
+            if candidates:
+                target = random.choice(candidates[:3])
+                land_x = random.uniform(
+                   float(target.left+16),
+                    max(float(target.left+20), float(target.right-self.width-16))
+                )
+                self.mischief = max(0.0, self.mischief-20.0)
+                self._start_jump_to(land_x, self.windowSurfaceY(target), after_state="idle_alert", target_hwnd=target.hwnd)
+                return
+        if self.perched_window is not None and random.random()<0.28:
+            dest_x = max(float(self.work_left+20), min(self.x+random.uniform(-120, 120), float(self.work_right-self.width-20)))
+            self._start_jump_to(dest_x,self.floor_Y(), after_state="idle_calm", target_hwnd=None)
+            return
+
+
+
+        roll = random.random()
+        if roll<0.30:
+            self.facing_right = random.choice([True, False])
+            self._enter_state("move_walk", random.uniform(1.8,4.2))
+        elif roll<0.48: self._enter_state("idle_calm", random.uniform(2.5, 5.0))
+        elif roll<0.64: self._enter_state("idle_alert", random.uniform(1.8,3.4))
+        elif roll<0.78: self._enter_state("clean_1", random.uniform(2.2, 4.0))
+        elif roll < 0.9: self._enter_state("clean_2", random.uniform(2.2, 4.0))
+        else: self._enter_state("sleep", random.uniform(6.0,12.0))
+
+
+    def _run_autonomy_checks(self, idle_sec:float, dpr:float) -> None:
+        if self.dnd_mode or self.paused_for_popup or self.active_task is not None: return
+        if idle_sec>45.0: return
+
+        if self.active_workSeconds>=self.next_break:
+            self.next_break=self.active_workSeconds + AUTONOMY["break_snooze_seconds"]
+            msg = random.choice(["stretch!", "water?", "blink + rest eyes!"])
+            self.on_emote("heart")
+            self.on_speech(msg,None,None)
+            self._enter_state("paw",0.7)
+            return
+
+
+        windows=self.bridge.get_open_window(dpr=dpr)
+        if not windows: return
+        for win in windows:
+            if not win.is_foreground and not win.is_protected and win.idle_seconds >= AUTONOMY["safe_auto_minimize_idle_sec"]:
+                self.queue_window_action("minimize", win, auto_triggered=True)
+                return
+
+
+        now = time.monotonic()
+        if len(windows)>=AUTONOMY["clutter_window_threshold"] and (now - self.last_ask_close)>=AUTONOMY["ask_close_cooldown_sec"]:
+            stale = [w for w in windows if not w.is_foreground and not w.is_protected and w.idle_seconds >= AUTONOMY["ask_close_idle_sec"]]
+            if stale: self.last_ask_close = now
+            victim = max(stale, key=lambda w: w.idle_seconds)
+            self.queue_window_action("ask_close",victim, auto_triggered=True)
+
 
