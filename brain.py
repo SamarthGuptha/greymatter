@@ -274,3 +274,125 @@ class catbrain:
             self._last_cursor = (cx,cy,now)
             return
 
+        lx,ly, lt = self._last_cursor
+        elapsed = max(0.008,now-lt)
+        speed = math.hypot(cx-lx, cy-ly)/elapsed
+        self._last_cursor = (cx, cy, now)
+        if self.dnd_mode or self.paused_for_popup or self.active_task is not None: return
+        cat_cx = self.x+self.width*0.5
+        cat_cy = self.y+self.height*0.5
+        dist = math.hypot(cx-cat_cx, cy-cat_cy)
+
+        if(
+            speed>PHYSICS["cursor_spook_speed"] and dist<PHYSICS["cursor_spook_radius"]
+            and self.spook_cooldown <= 0.0
+            and self.state  not in ("jumping", "falling","scared")
+        ):
+            self.spook_cooldown = 4.5
+            self.facing_right = cx<cat_cx
+            self.on_emote("shock")
+            self._enter_state("scared", 0.55)
+            return
+
+
+        if (
+            self.state in ("idle_calm") and dist<PHYSICS["cursor_play_radius"]
+            and speed <350.0 and self.energy>30.0
+            and random.random()<dt*(0.35+self.mischief/180.0)
+        ):
+            self.facing_right = cx>= cat_cx
+            self.mischief = max(0.0, self.mischief-15.0)
+            self._post_paw_innocence = random.random()<0.55
+            self._enter_state("paw", 0.55)
+
+
+    def _start_jump_to(self, dest_x: float, dest_y: float, after_state: str, target_hwnd: Optional[int]) -> None:
+        self.jump_start = (self.x, self.y)
+        self.jump_end = (dest_x, dest_y)
+        self.jump_elapsed = 0.0
+        dist = math.hypot(dest_x - self.x, dest_y - self.y)
+        self.jump_duration = max(0.32, min(0.75, dist/650.0))
+        self.jump_after_state = after_state
+        self.jump_after_hwnd = target_hwnd
+        self.facing_right = dest_x>=self.x
+        self.perched_hwnd = None
+        self.perched_window = None
+        self._enter_state("jumping", self.jump_duration, anim="jump")
+
+    def _tick_jumping(self, dt:float) -> None:
+        self.jump_elapsed+=dt
+
+        t = min(1.0, self.jump_elapsed/max(0.01, self.jump_duration))
+        sx,sy = self.jump_start
+        ex,ey = self.jump_end
+        arc_height = max(55.0, min(170.0, abs(ex-sx)*0.22 + abs(ey-sy)*0.2))
+        self.x = sx+(ex-sx)*t
+        self.y = sy+(ey-sy)*t - math.sin(t*math.pi)*arc_height
+
+        if t>=1.0:
+            self.x, self.y = ex, ey
+            self.perched_hwnd = self.jump_after_hwnd
+            if self.jump_after_state == "task_walk" and self.active_task:
+                self.active_task.phase = "walk_to_btn"
+                self._enter_state("task_walk", 5.0, anim = "move_zoom")
+            else: self._enter_state(self.jump_after_state, random.uniform(1.5, 3.5))
+
+    def _tick_falling(self, dt:float) -> None:
+        self.vy = min(PHYSICS["max_fall_speed"], self.vy+PHYSICS["gravity"]*dt)
+        self.y += self.vy*dt
+
+        cat_cx = self.x+self.width*0.5
+        if self.vy>0:
+            for win in self.window_cache:
+                surface_y = self.windowSurfaceY(win)
+                if(
+                    win.left +12<=cat_cx<=win.right-12
+                    and self.y>=surface_y
+                    and self.y - self.vy*dt<=surface_y+18
+                ):
+                    self.y = surface_y
+                    self.vy = 0.0
+                    self.perched_hwnd = win.hwnd
+                    self.perched_window = win
+                    self._finish_landing()
+                    return
+
+        floor = self.floor_Y()
+        if self.y>=floor:
+            self.y = floor
+            self.vy = 0.0
+            self.perched_hwnd = None
+            self.perched_window = None
+            self._finish_landing()
+
+    def _finish_landing(self) -> None:
+        fell_distance = self.y-self.fall_start_y
+        if fell_distance > PHYSICS["scary_fall_height"]:
+            self.on_emote("shock")
+            self._enter_state("scared", 0.65)
+        else:
+            self._enter_state("idle_alert", 1.2)
+
+
+    def _tick_task_walk(self, dt:float, dpr:float) -> None:
+        task = self.active_task
+        if not task:
+            self._enter_state("idle_calm", 2.0)
+            return
+
+        if task.target_hwnd:
+            live = self.bridge.get_window_info(task.target_hwnd, dpr=dpr)
+            if not live:
+                self.active_task = None
+                self._enter_state("idle_alert",1.5)
+                return
+            btn_offset = 44 if task.kind in ("close", "ask_close") else 112
+            task.targetX = max(float(live.left+8), min(float(live.right - btn_offset - self.width*0.5), float(self.work_right - self.width)))
+            self.y = self.windowSurfaceY(live)
+
+        dx = task.targetX - self.x
+        if abs(dx) <=10.0:
+            self.x = task.targetX
+            self.facing_right = True
+            task.phase = "paw"
+            self._enter_state("task_paw",0.5, anim="paw")
